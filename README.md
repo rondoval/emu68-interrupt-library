@@ -31,7 +31,7 @@ if (ResolveInterrupt(controller, specifier, cells, &route) == INTERR_OK &&
 | `gic-400.intc` | The driver of the ARM GIC-400 (Pi 4, CM4, Pi 5). It also has the 21 calls of `gic400.library`. |
 | `rp1.intc` | The interrupt lines of the RP1, the I/O chip of a Pi 5. |
 | `bcm2712-mip.intc` | The MIP of a Pi 5: the block that takes the message interrupts (MSI, MSI-X) of the PCIe slot. |
-| `bcm2836-armctrl-ic.intc` | The ARM control block of a Pi 3, a CM3 and a Zero 2, which have no GIC. Not run on hardware yet. |
+| `bcm2836-armctrl-ic.intc` | The ARM control block of a Pi 3, a CM3 and a Zero 2, which have no GIC. |
 | `gic400.library` (version 2) | The old name. Every call jumps to the same call of `gic-400.intc`, so drivers built for `gic400.library` keep working. |
 
 All six are for Emu68's ROM: each has a resident tag and no writable data. The build installs
@@ -193,15 +193,23 @@ Tested on hardware:
   gets its MSI-X messages through it, from cold and after warm resets. Holding one of its lines back
   and letting it through takes 0.4 us, and 4 KB reads, one at a time, are as fast as with the
   bridge's own messages.
+- `bcm2836-armctrl-ic.intc` on a Pi 3B, from a ROM with `devicetree.resource` 2.0 (Emu68
+  `4e90405`, which gives 68k addresses there): a line of bank 0 (the ARM timer, 10 interrupts a
+  second, held back and let through again), then the system timer's compare 1 for a
+  `timer.device` and the USB controller's line for `dwc2usb.device`, with Ethernet and a mouse
+  behind it; first beside `arm-intc.library` serving other lines, then without it. Minutes, not
+  days.
+
+Not tested on a Pi 3: a reset of the 68k alone, which is what the module's reset guard is for;
+a line of bank 2; a line that nobody claims, on hardware. `INTA_Pending` of a line that is held
+back reads 0 there: the block shows only the lines it lets through.
 
 Not tested: a device with plain MSI in the slot, and so a block of messages.
 
 Missing:
 
-- `bcm2836-armctrl-ic.intc` on a Pi 3: it is built and passes the host tests, and has served no
-  interrupt of a real board. It needs an Emu68 whose tree has 68k addresses for the Pi 3, as the
-  other modules need one for a Pi 5. On an older tree every `ResolveInterrupt()`
-  answers `INTERR_NO_CONTROLLER`.
+- On a Pi 3 the module needs an Emu68 whose tree has 68k addresses, as the other modules need
+  one for a Pi 5. On an older tree every `ResolveInterrupt()` answers `INTERR_NO_CONTROLLER`.
 - Interrupts between the GIC's CPUs (SGIs), and falling-edge or low-level lines.
 - `mip0` for this module. Not planned: Emu68 needs the RP1 from its first instruction on.
 

@@ -116,7 +116,7 @@ def test_without_a_line_the_interrupt_is_not_the_blocks(run):
 
 
 def test_a_line_nobody_let_through_here_is_not_served(run):
-    """Pending, but held back: it does not reach the 68k, and is not this module's."""
+    """Its device asks, but the block holds it back and does not even show it as pending: it is not this module's."""
     step = run(TREE, *START, f"add={number(UART)},0,0", f"block-ring={USB}")[3]
     assert (step["claimed"], step["ran"], step["left"]) == ("no", "", "1")
 
@@ -204,8 +204,17 @@ def test_enabling_and_disabling_a_quiet_line_takes_no_disable(run):
     assert (result(steps[3]), result(steps[4]), steps[5]["enabled"]) == (OK, OK, "yes")
 
 
+def test_a_line_held_back_is_not_shown_as_pending(run):
+    """As a Pi 3B showed with its ARM timer: the pending registers have the lines that are let through, and no other.
+    INTA_Pending of a line its driver holds back is 0 while the device asks."""
+    steps = run(TREE, *START, f"add={number(UART)},0,0", f"disable={number(UART)}", f"block-ring={UART}",
+                f"get={number(UART)}", f"block-line={UART}", f"enable={number(UART)}", f"get={number(UART)}")
+    assert (steps[5]["enabled"], steps[5]["pending"], steps[6]["pending"]) == ("0", "0", "yes")
+    assert (steps[8]["enabled"], steps[8]["pending"]) == ("1", "1"), "let through again, and nobody has served it yet"
+
+
 def test_a_line_held_back_by_its_driver_is_served_once_it_is_let_through(run):
-    """It stays pending meanwhile: a level line, which only its device drops."""
+    """Its device goes on asking meanwhile: a level line, which only its device drops."""
     steps = run(TREE, *START, f"add={number(UART)},0,0", f"disable={number(UART)}", f"block-ring={UART}",
                 f"enable={number(UART)}", f"block-ring={UART}")
     assert (steps[4]["claimed"], steps[4]["ran"], steps[4]["left"]) == ("no", "", "1")

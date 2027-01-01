@@ -18,8 +18,10 @@
  * The GIC's acknowledge register is RAM that the test fills (model_ring()); a test server
  * says when a line is served (model_served()), and the next line of the pass appears.
  *
- * A line of the control block is pending from model_armctrl_ring() until a test server claims
- * it (model_armctrl_served()): a level line, which its device drops when it is served.
+ * A line of the control block rings from model_armctrl_ring() until a test server claims it
+ * (model_armctrl_served()): a level line, which its device drops when it is served. The
+ * pending registers show it only while the block lets it through: a Pi 3B showed that for the
+ * ARM timer's line of bank 0, and the model takes it for the three banks.
  */
 #include <string.h>
 
@@ -80,6 +82,7 @@ static ULONG queueNext;				 /* the next of them to appear */
 static BOOL lineServed;				 /* the line that rings has made the next one appear */
 static ULONG armctrlAddress[MODEL_ARMCTRL_BLOCKS]; /* what the tree gave for the two blocks of a Pi 3 */
 static ULONG armctrlOffset[MODEL_ARMCTRL_BLOCKS];  /* where each starts in its page */
+static ULONG armctrlRinging[ARMCTRL_BANKS]; /* the lines whose devices ask, let through or not */
 static ULONG armctrlFirstNumber = ARMCTRL_NO_FIRST_NUMBER; /* the number of the block's line 0 in the library */
 
 /**
@@ -115,6 +118,7 @@ void model_reset(void)
 	memset(model_rp1, 0, sizeof(model_rp1));
 	memset(model_mip, 0, sizeof(model_mip));
 	memset(model_armctrl, 0, sizeof(model_armctrl));
+	memset(armctrlRinging, 0, sizeof(armctrlRinging));
 	model_poke(model_gicd, GICD_TYPER, MODEL_GIC_LINES / LINES_PER_TYPER_STEP - 1);
 	model_poke(model_gicc, GICC_IAR, MODEL_NO_LINE);
 }
@@ -287,6 +291,25 @@ static UBYTE *armctrl_at(ULONG block, ULONG offset)
 }
 
 /**
+ * armctrl_show() - Set the three pending registers: the lines that ring and are let through,
+ * and in bank 0's what it says of the two other banks.
+ */
+static void armctrl_show(void)
+{
+	ULONG shown[ARMCTRL_BANKS];
+
+	for (ULONG bank = 0; bank < ARMCTRL_BANKS; bank++)
+		shown[bank] = armctrlRinging[bank] & model_read(armctrl_at(MODEL_ARMCTRL_BLOCK, armctrlEnable[bank]), 0);
+	shown[0] &= ARMCTRL_BANK0_MASK;
+	if (shown[1] != 0)
+		shown[0] |= ARMCTRL_SUMMARY_BANK1;
+	if (shown[2] != 0)
+		shown[0] |= ARMCTRL_SUMMARY_BANK2;
+	for (ULONG bank = 0; bank < ARMCTRL_BANKS; bank++)
+		model_poke(armctrl_at(MODEL_ARMCTRL_BLOCK, armctrlPending[bank]), 0, shown[bank]);
+}
+
+/**
  * armctrl_write() - A write to the ARM control block.
  * @pageOffset: where in the block's page.
  * @value: what is written.
@@ -307,6 +330,7 @@ static BOOL armctrl_write(ULONG pageOffset, ULONG value)
 		UBYTE *state = armctrl_at(MODEL_ARMCTRL_BLOCK, armctrlEnable[bank]);
 
 		model_poke(state, 0, enables ? model_read(state, 0) | value : model_read(state, 0) & ~value);
+		armctrl_show();
 		return TRUE;
 	}
 	return FALSE;
@@ -461,31 +485,19 @@ void model_armctrl_first_number(ULONG first)
 }
 
 /**
- * armctrl_summarise() - Set what bank 0's pending register says of the two other banks.
- */
-static void armctrl_summarise(void)
-{
-	ULONG pending0 = model_armctrl_register(MODEL_ARMCTRL_BLOCK, ARMCTRL_PENDING0) & ARMCTRL_BANK0_MASK;
-
-	if (model_armctrl_register(MODEL_ARMCTRL_BLOCK, armctrlPending[1]) != 0)
-		pending0 |= ARMCTRL_SUMMARY_BANK1;
-	if (model_armctrl_register(MODEL_ARMCTRL_BLOCK, armctrlPending[2]) != 0)
-		pending0 |= ARMCTRL_SUMMARY_BANK2;
-	model_poke(armctrl_at(MODEL_ARMCTRL_BLOCK, ARMCTRL_PENDING0), 0, pending0);
-}
-
-/**
- * armctrl_pend() - Make a line of the block pending, or drop it.
+ * armctrl_pend() - Have a line of the block ring, or drop it.
  * @line: the line.
  * @pending: which of the two.
  */
 static void armctrl_pend(ULONG line, BOOL pending)
 {
-	UBYTE *at = armctrl_at(MODEL_ARMCTRL_BLOCK, armctrlPending[line / ARMCTRL_BANK_LINES]);
 	ULONG bit = 1UL << (line % ARMCTRL_BANK_LINES);
 
-	model_poke(at, 0, pending ? model_read(at, 0) | bit : model_read(at, 0) & ~bit);
-	armctrl_summarise();
+	if (pending)
+		armctrlRinging[line / ARMCTRL_BANK_LINES] |= bit;
+	else
+		armctrlRinging[line / ARMCTRL_BANK_LINES] &= ~bit;
+	armctrl_show();
 }
 
 /**
@@ -528,14 +540,12 @@ BOOL model_armctrl_enabled(ULONG line)
 }
 
 /**
- * model_armctrl_pending() - Tell whether a line of the block is pending.
+ * model_armctrl_pending() - Tell whether a line's device still asks.
  * @line: the line.
  *
- * Return: the line's bit in its bank's pending register.
+ * Return: TRUE from its ring until a server claims it, whether the block lets it through or not.
  */
 BOOL model_armctrl_pending(ULONG line)
 {
-	ULONG state = model_armctrl_register(MODEL_ARMCTRL_BLOCK, armctrlPending[line / ARMCTRL_BANK_LINES]);
-
-	return (state >> (line % ARMCTRL_BANK_LINES) & 1) != 0;
+	return (armctrlRinging[line / ARMCTRL_BANK_LINES] >> (line % ARMCTRL_BANK_LINES) & 1) != 0;
 }

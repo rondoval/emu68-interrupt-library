@@ -57,7 +57,9 @@ Under it:
   a GIC that samples a level line after the end of interrupt. That takes a Pi 5 and a CM4.
 - That a Pi 3's ARM control block shows its lines as the model does: the summary bits and the
   shortcuts of bank 0's pending register, and an enable register that reads the lines let
-  through. That takes a Pi 3.
+  through. A Pi 3B showed one thing, which the model now has: a line that is held back is not
+  in the pending registers, whatever its device does. That was seen for the ARM timer's line
+  of bank 0 and is assumed for the two other banks.
 - That a message of the Pi 5's MIP arrives: that the PCIe bridge passes the device's write on,
   and that the MIP rings the GIC line the tree's `msi-ranges` and `brcm,msi-offset` give. The
   model's MIP is plain RAM.
