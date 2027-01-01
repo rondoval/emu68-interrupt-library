@@ -31,9 +31,10 @@ if (ResolveInterrupt(controller, specifier, cells, &route) == INTERR_OK &&
 | `gic-400.intc` | The driver of the ARM GIC-400 (Pi 4, CM4, Pi 5). It also has the 21 calls of `gic400.library`. |
 | `rp1.intc` | The interrupt lines of the RP1, the I/O chip of a Pi 5. |
 | `bcm2712-mip.intc` | The MIP of a Pi 5: the block that takes the message interrupts (MSI, MSI-X) of the PCIe slot. |
+| `bcm2836-armctrl-ic.intc` | The ARM control block of a Pi 3, a CM3 and a Zero 2, which have no GIC. Not run on hardware yet. |
 | `gic400.library` (version 2) | The old name. Every call jumps to the same call of `gic-400.intc`, so drivers built for `gic400.library` keep working. |
 
-All five are for Emu68's ROM: each has a resident tag and no writable data. The build installs
+All six are for Emu68's ROM: each has a resident tag and no writable data. The build installs
 them to `Emu68/interrupt/` of the install tree, for Emu68 to embed; they are not part of the
 stack's archive. The library loads a module that the ROM does not have from `LIBS:`, so a new
 controller needs no new Emu68.
@@ -161,10 +162,10 @@ own and may have its own calls, as `gic-400.intc` has the 21 of `gic400.library`
   names, if this library opens, the controller hands out a message and the bridge has a window over
   that message's address. Otherwise the bridge's own slots.
 
-**In Emu68's ROM** all five binaries have the resident priority 126, that of `gic400.library` 1.x,
+**In Emu68's ROM** all six binaries have the resident priority 126, that of `gic400.library` 1.x,
 and stand before the SD drivers in Emu68's list. Emu68 starts its modules by priority, and its SD
 driver (priority 20) opens `gic400.library` while it starts: with a forwarder at priority 0 it got
-no interrupt, and the card answered only after seconds. The order among the five does not matter. A
+no interrupt, and the card answered only after seconds. The order among the six does not matter. A
 second copy in a Kickstart is of no use.
 
 ## Building and testing
@@ -176,7 +177,7 @@ From the root of the driver stack, with its container wrapper:
 components/emu68-interrupt-library/tests/run.sh host
 ```
 
-The tests link the five modules into one program and run it under vamos, over real device trees and
+The tests link the six modules into one program and run it under vamos, over real device trees and
 registers of RAM; [`tests/README.md`](tests/README.md) says what they cover and what they cannot
 show.
 
@@ -197,7 +198,9 @@ Not tested: a device with plain MSI in the slot, and so a block of messages.
 
 Missing:
 
-- A controller for the Pi 3 (`brcm,bcm2836-armctrl-ic`). On a Pi 3 every `ResolveInterrupt()`
+- `bcm2836-armctrl-ic.intc` on a Pi 3: it is built and passes the host tests, and has served no
+  interrupt of a real board. It needs an Emu68 whose tree has 68k addresses for the Pi 3, as the
+  other modules need one for a Pi 5. On an older tree every `ResolveInterrupt()`
   answers `INTERR_NO_CONTROLLER`.
 - Interrupts between the GIC's CPUs (SGIs), and falling-edge or low-level lines.
 - `mip0` for this module. Not planned: Emu68 needs the RP1 from its first instruction on.
@@ -207,7 +210,10 @@ Missing:
 MPL-2.0. `gic-400.intc` is built from the sources of
 [emu68-gic400-library](https://github.com/rondoval/emu68-gic400-library), under the MPL-2.0
 option of its licence. The register facts of the RP1 and the MIP are those of Linux's
-`drivers/mfd/rp1.c` and `drivers/irqchip/irq-bcm2712-mip.c`; no code was taken from either.
+`drivers/mfd/rp1.c` and `drivers/irqchip/irq-bcm2712-mip.c`; no code was taken from either. Those of
+the Pi 3's ARM control block are of `drivers/irqchip/irq-bcm2835.c` and `irq-bcm2836.c`, again
+without their code; the way `bcm2836-armctrl-ic.intc` serves its lines is that of
+[arm-intc.library](https://github.com/flype44/arm-intc.library) (MPL-2.0).
 
 ### Using the SDK from another driver
 

@@ -6,13 +6,18 @@
  * into the program as they are; only the tag leads to its code.
  *
  * Also here: FindName() for the search of an old gic400.library, AddIntServer(), which keeps
- * the GIC's dispatcher for the test to call, and a count of the memory the modules hold.
+ * a controller's dispatcher for the test to call, a count of the memory the modules hold, and
+ * what emu68-common's reset guard asks of exec: a keyboard.device that takes a reset handler,
+ * and SetFunction() for ColdReboot().
  */
 #include <stddef.h>
 #include <string.h>
 
 #include <exec/execbase.h>
+#include <devices/keyboard.h>
+#include <exec/errors.h>
 #include <exec/interrupts.h>
+#include <exec/io.h>
 #include <exec/memory.h>
 #include <exec/resident.h>
 #include <hardware/intbits.h>
@@ -30,7 +35,14 @@ enum LoaderLvo
 	LVO_FREE_MEM = -210,
 	LVO_FIND_NAME = -276,
 	LVO_CLOSE_LIBRARY = -414,
+	LVO_SET_FUNCTION = -420,
+	LVO_OPEN_DEVICE = -444,
+	LVO_CLOSE_DEVICE = -450,
+	LVO_SEND_IO = -462,
+	LVO_CHECK_IO = -468,
 	LVO_OPEN_LIBRARY = -552,
+	LVO_CACHE_CLEAR_U = -636,
+	LVO_COLD_REBOOT = -726,
 };
 
 #define LVO_OPEN (-6)	/* a library's own vectors */
@@ -44,6 +56,7 @@ extern const struct Resident interruptResident;
 extern const struct Resident gicResident;
 extern const struct Resident rp1Resident;
 extern const struct Resident mipResident;
+extern const struct Resident armctrlResident;
 extern const struct Resident forwarderResident;
 
 const UBYTE endOfCode = 0; /* a module's linker script defines it otherwise */
@@ -77,12 +90,20 @@ static struct Module modules[] = {
 	{&gicResident, NULL, FALSE},
 	{&rp1Resident, NULL, FALSE},
 	{&mipResident, NULL, FALSE},
+	{&armctrlResident, NULL, FALSE},
 	{&forwarderResident, NULL, FALSE},
 };
 
 static struct Library oldGic400;	/* a gic400.library that drives the GIC itself */
 static BOOL oldGic400Runs;
 static struct Interrupt *exterServer; /* what AddIntServer() got for INTB_EXTER */
+static BOOL keyboardMissing;		  /* OpenDevice() does not find keyboard.device */
+static struct Interrupt *resetHandler; /* what keyboard.device got with KBD_ADDRESETHANDLER */
+static APTR coldReboot;				  /* what SetFunction() got for ColdReboot() */
+
+void loader_jump(APTR code);
+void loader_landing(void);
+APTR loaderJumpStack; /* loader_jump's stack pointer, for loader_landing */
 static ULONG heldBytes;				  /* the modules' bases, and what the modules allocated */
 
 typedef struct Library *(*InitFunction)(struct Library *base asm("d0"), ULONG segList asm("a0"),
@@ -259,8 +280,91 @@ static void stub_disable(void)
 	harnessDisable();
 }
 
+/**
+ * stub_open_device() - OpenDevice(), for keyboard.device alone: the reset guard's.
+ * @name: the device's name.
+ * @unit: the unit.
+ * @request: the request, which gets no device: nothing here reads one.
+ * @flags: the flags.
+ *
+ * Return: 0, or IOERR_OPENFAIL for another device and when the test took the keyboard away.
+ */
+static BYTE stub_open_device(CONST_STRPTR name asm("a0"), ULONG unit asm("d0"), struct IORequest *request asm("a1"),
+							 ULONG flags asm("d1"))
+{
+	(void)unit;
+	(void)flags;
+	request->io_Error = keyboardMissing || strcmp((const char *)name, "keyboard.device") != 0 ? IOERR_OPENFAIL : 0;
+	return request->io_Error;
+}
+
+/**
+ * stub_close_device() - CloseDevice(): nothing to give back.
+ * @request: the request.
+ */
+static void stub_close_device(struct IORequest *request asm("a1"))
+{
+	(void)request;
+}
+
+/**
+ * stub_send_io() - SendIO() to keyboard.device: keep the reset handler, and end the request at once.
+ * @request: the request.
+ */
+static void stub_send_io(struct IORequest *request asm("a1"))
+{
+	struct IOStdReq *standard = (struct IOStdReq *)request;
+
+	if (request->io_Command == KBD_ADDRESETHANDLER)
+		resetHandler = standard->io_Data;
+	else if (request->io_Command == KBD_REMRESETHANDLER)
+		resetHandler = NULL;
+	request->io_Error = 0;
+}
+
+/**
+ * stub_check_io() - CheckIO(): every request has ended.
+ * @request: the request.
+ *
+ * Return: @request.
+ */
+static struct IORequest *stub_check_io(struct IORequest *request asm("a1"))
+{
+	return request;
+}
+
+/**
+ * stub_cache_clear_u() - CacheClearU(), which the reset guard calls for the code it writes: vamos keeps no cache.
+ */
+static void stub_cache_clear_u(void)
+{
+}
+
+/**
+ * stub_set_function() - SetFunction(), for ColdReboot() alone: keep the new function.
+ * @library: the library, exec.
+ * @offset: the vector.
+ * @function: the new function.
+ *
+ * Return: the function before: for ColdReboot() one that ends loader_jump(), NULL for another vector.
+ */
+static APTR stub_set_function(struct Library *library asm("a1"), LONG offset asm("a0"), APTR function asm("d0"))
+{
+	(void)library;
+	if (offset != LVO_COLD_REBOOT)
+		return NULL;
+	coldReboot = function;
+	return (APTR)loader_landing;
+}
+
 static const struct FakeFunction functions[] = {
 	{LVO_DISABLE, (APTR)stub_disable},
+	{LVO_SET_FUNCTION, (APTR)stub_set_function},
+	{LVO_OPEN_DEVICE, (APTR)stub_open_device},
+	{LVO_CLOSE_DEVICE, (APTR)stub_close_device},
+	{LVO_SEND_IO, (APTR)stub_send_io},
+	{LVO_CHECK_IO, (APTR)stub_check_io},
+	{LVO_CACHE_CLEAR_U, (APTR)stub_cache_clear_u},
 	{LVO_OPEN_LIBRARY, (APTR)stub_open_library},
 	{LVO_CLOSE_LIBRARY, (APTR)stub_close_library},
 	{LVO_FIND_NAME, (APTR)stub_find_name},
@@ -393,6 +497,61 @@ ULONG loader_held(void)
 {
 	return heldBytes;
 }
+
+/**
+ * loader_no_keyboard() - Have OpenDevice() fail for keyboard.device.
+ */
+void loader_no_keyboard(void)
+{
+	keyboardMissing = TRUE;
+}
+
+/**
+ * loader_reset_handler() - Call the reset handler keyboard.device was given, as it does on Ctrl-Amiga-Amiga.
+ *
+ * Return: FALSE when it has none.
+ */
+BOOL loader_reset_handler(void)
+{
+	if (resetHandler == NULL)
+		return FALSE;
+	loader_call(resetHandler, 0, logic_exec());
+	return TRUE;
+}
+
+/**
+ * loader_cold_reboot() - Call what ColdReboot() was replaced with.
+ *
+ * Return: FALSE when nobody replaced it.
+ */
+BOOL loader_cold_reboot(void)
+{
+	if (coldReboot == NULL)
+		return FALSE;
+	loader_jump(coldReboot);
+	return TRUE;
+}
+
+/*
+ * loader_jump: call the reset guard's ColdReboot(), which keeps no register and does not
+ * return: it ends in a jump to the function that was there before, from wherever its stack is.
+ * loader_landing is that function here. It takes the stack back and returns to loader_jump's
+ * caller.
+ */
+__asm__(
+	"	.text\n"
+	"	.even\n"
+	"	.globl	_loader_jump\n"
+	"	.globl	_loader_landing\n"
+	"_loader_jump:\n"
+	"	movem.l	%d2-%d7/%a2-%a6,-(%sp)\n"
+	"	move.l	%sp,_loaderJumpStack\n"
+	"	movea.l	48(%sp),%a0\n" /* behind the 11 registers saved and the return address */
+	"	jmp	(%a0)\n"
+	"_loader_landing:\n"
+	"	movea.l	_loaderJumpStack,%sp\n"
+	"	movem.l	(%sp)+,%d2-%d7/%a2-%a6\n"
+	"	rts\n");
 
 /*
  * loader_call: call a server as Exec does (A1 = is_Data, A5 = is_Code, A6 = SysBase), with a

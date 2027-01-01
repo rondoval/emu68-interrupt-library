@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 /*
  * interrupt.c - the logic tier's program (tests/README.md): interrupt.library, gic-400.intc,
- * rp1.intc and the gic400.library forwarder, as they are built, over a device tree and
- * registers of RAM. The program is a driver: it opens libraries, resolves the interrupts of
+ * rp1.intc, bcm2712-mip.intc, bcm2836-armctrl-ic.intc and the gic400.library forwarder, as they
+ * are built, over a device tree and registers of RAM. The program is a driver: it opens libraries, resolves the interrupts of
  * nodes, adds servers and has lines ring.
  *
  *     LogicInterrupt <step>...
@@ -16,6 +16,9 @@
  *     clock=<on|off>              whether the tree names a clock
  *     preset=<rp1>,<line>,<value> an RP1 line's register, as Emu68 left it
  *     routed=<line>,<cpus>        a GIC line's CPUs, as the drivers before a reset left them
+ *     block-preset=<block>,<register>,<value>
+ *                                 a register of a Pi 3's control block (0) or local controller (1)
+ *     no-keyboard                 OpenDevice() does not find keyboard.device
  *
  *   A driver's calls
  *     library=<name>              OpenLibrary()
@@ -39,6 +42,12 @@
  *     storm=<line>,<count>        the line rings that often, or until the GIC has it disabled
  *     line=<line>                 a GIC line's registers and what the dispatcher calls for it
  *     rp1=<rp1>,<line>            an RP1 line's register, and whether its glue acknowledged
+ *     block-ring=<line>,...       the lines ring at a Pi 3's control block, and Exec calls its dispatcher once
+ *     block-storm=<line>,<count>  the line rings that often, or until the block holds it back
+ *     block-line=<line>           a line of the block: its registers and what the dispatcher calls for it
+ *     block-enables               the block's three enable registers, and the lines the module let through
+ *     reset-warning               keyboard.device calls its reset handlers, as on Ctrl-Amiga-Amiga
+ *     cold-reboot                 somebody calls ColdReboot()
  *     map                         the addresses the modules took from the tree
  *     held                        the memory the modules hold, and whether one has a server on level 6
  *
@@ -100,6 +109,14 @@
 #define BITS_PER_BYTE 8u
 #define CFG_LINES_PER_WORD 16u
 #define CFG_EDGE 2u
+
+/* A Pi 3's ARM control block: its name in the library, and its enable registers */
+#define BLOCK_NAME "BCM2836 ARM control block"
+#define BLOCK_ENABLE1 0x10u
+#define BLOCK_ENABLE2 0x14u
+#define BLOCK_ENABLE0 0x18u
+#define BLOCK_BANK0_LINES 8u
+#define BLOCK_BANK_LINES 32u
 
 /* An RP1's registers */
 #define RP1_LINE_REGISTER(line) (0x008u + 4u * (line))
@@ -168,6 +185,7 @@ ULONG server_body(struct TestServer *server asm("a1"), ULONG number asm("d0"))
 	server->number = number;
 	server->order = ++served;
 	model_served();
+	model_armctrl_served(number, server->claims);
 	return (ULONG)server->claims;
 }
 
@@ -978,6 +996,216 @@ static BOOL step_line(void *context, const char *prefix, const char *operands)
 }
 
 /**
+ * step_block_preset() - Set a register of a Pi 3's control block or local controller, as somebody left it.
+ * @context: the program's state.
+ * @prefix: the step's prefix.
+ * @operands: the block, the register, the value.
+ *
+ * Return: FALSE for operands that are not these.
+ */
+static BOOL step_block_preset(void *context, const char *prefix, const char *operands)
+{
+	ULONG numbers[3];
+
+	(void)context;
+	(void)prefix;
+	if (!logic_numbers(operands, numbers, LOGIC_COUNT_OF(numbers)) || numbers[0] >= MODEL_ARMCTRL_BLOCKS)
+		return FALSE;
+	model_armctrl_preset(numbers[0], numbers[1], numbers[2]);
+	return TRUE;
+}
+
+/**
+ * step_no_keyboard() - Take keyboard.device away, so that the reset guard cannot be installed.
+ * @context: the program's state.
+ * @prefix: the step's prefix.
+ * @operands: none.
+ *
+ * Return: FALSE for operands.
+ */
+static BOOL step_no_keyboard(void *context, const char *prefix, const char *operands)
+{
+	(void)context;
+	(void)prefix;
+	if (operands != NULL)
+		return FALSE;
+	loader_no_keyboard();
+	return TRUE;
+}
+
+/**
+ * block_numbers() - Tell the model which numbers the library gave the lines of a Pi 3's control block.
+ * @program: the program's state.
+ *
+ * A server on a line with several gets the line's number in the library, and the model has to
+ * know the line to drop.
+ */
+static void block_numbers(const struct Program *program)
+{
+	struct Library *InterruptBase = program->InterruptBase;
+	struct InterruptController *controller = NULL;
+
+	while (InterruptBase != NULL && (controller = NextInterruptController(controller)) != NULL)
+	{
+		if (strcmp(controller->ic_Node.ln_Name, BLOCK_NAME) == 0)
+			model_armctrl_first_number(controller->ic_FirstNumber);
+	}
+}
+
+/**
+ * step_block_ring() - Have lines ring at a Pi 3's control block, and call its dispatcher once, as Exec does.
+ * @context: the program's state.
+ * @prefix: the step's prefix.
+ * @operands: the lines.
+ *
+ * A line stays pending until one of the program's servers claims it. .left counts those still
+ * pending when the dispatcher returns.
+ *
+ * Return: FALSE for operands that are not lines of the block, or before the module hooked in.
+ */
+static BOOL step_block_ring(void *context, const char *prefix, const char *operands)
+{
+	ULONG lines[MODEL_QUEUE];
+	ULONG count = some_numbers(operands, lines, MODEL_QUEUE);
+	ULONG left = 0;
+
+	if (count == 0 || loader_exter() == NULL)
+		return FALSE;
+	for (ULONG index = 0; index < count; index++)
+	{
+		if (lines[index] >= MODEL_ARMCTRL_LINES)
+			return FALSE;
+	}
+	block_numbers(context);
+	model_armctrl_ring(lines, count);
+	logic_print_flag(prefix, ".claimed", loader_call(loader_exter(), 0, logic_exec()) != 0);
+	for (ULONG line = 0; line < MODEL_ARMCTRL_LINES; line++)
+	{
+		/* Bank 0 has 8 lines: the bits above them in its register say what the other banks have */
+		if (line < BLOCK_BANK0_LINES || line >= BLOCK_BANK_LINES)
+			left += model_armctrl_pending(line) ? 1u : 0u;
+	}
+	logic_print_number(prefix, ".left", left);
+	print_servers(prefix);
+	return TRUE;
+}
+
+/**
+ * step_block_storm() - Have a line of the block ring again and again, until the block holds it back.
+ * @context: the program's state.
+ * @prefix: the step's prefix.
+ * @operands: the line, and how often at most.
+ *
+ * Each ring is one call of the dispatcher, whose passes all find the line while nobody claims it.
+ *
+ * Return: FALSE for operands that are not these, or before the module hooked in.
+ */
+static BOOL step_block_storm(void *context, const char *prefix, const char *operands)
+{
+	ULONG numbers[2];
+	ULONG rings = 0;
+
+	if (!logic_numbers(operands, numbers, LOGIC_COUNT_OF(numbers)) || numbers[0] >= MODEL_ARMCTRL_LINES ||
+		loader_exter() == NULL)
+		return FALSE;
+	block_numbers(context);
+	model_armctrl_ring(&numbers[0], 1);
+	while (rings < numbers[1] && model_armctrl_enabled(numbers[0]))
+	{
+		loader_call(loader_exter(), 0, logic_exec());
+		rings++;
+	}
+	logic_print_number(prefix, ".rings", rings);
+	print_servers(prefix);
+	return TRUE;
+}
+
+/**
+ * step_block_line() - Print a line of the block: its registers, and what the dispatcher calls for it.
+ * @context: the program's state.
+ * @prefix: the step's prefix.
+ * @operands: the line.
+ *
+ * Return: FALSE for operands that are not one line.
+ */
+static BOOL step_block_line(void *context, const char *prefix, const char *operands)
+{
+	char name[LOGIC_VALUE_TEXT];
+	ULONG line;
+
+	if (!logic_numbers(operands, &line, 1) || line >= MODEL_ARMCTRL_LINES)
+		return FALSE;
+
+	logic_print_flag(prefix, ".enabled", model_armctrl_enabled(line));
+	logic_print_flag(prefix, ".pending", model_armctrl_pending(line));
+	logic_print_number(prefix, ".guard", peek_armctrl_guard(line));
+	target_name(context, peek_armctrl_target(line), name);
+	logic_print_text(prefix, ".target", name);
+	return TRUE;
+}
+
+/**
+ * step_block_enables() - Print the block's three enable registers, and the lines the module let through itself.
+ * @context: the program's state.
+ * @prefix: the step's prefix.
+ * @operands: none.
+ *
+ * Return: FALSE for operands.
+ */
+static BOOL step_block_enables(void *context, const char *prefix, const char *operands)
+{
+	static const UBYTE enable[] = {BLOCK_ENABLE0, BLOCK_ENABLE1, BLOCK_ENABLE2};
+
+	(void)context;
+	if (operands != NULL)
+		return FALSE;
+	for (ULONG bank = 0; bank < LOGIC_COUNT_OF(enable); bank++)
+	{
+		char name[LOGIC_KEY_TEXT];
+
+		snprintf(name, sizeof(name), ".bank.%lu", (unsigned long)bank);
+		print_hex(prefix, name, model_armctrl_register(MODEL_ARMCTRL_BLOCK, enable[bank]));
+		snprintf(name, sizeof(name), ".module.%lu", (unsigned long)bank);
+		print_hex(prefix, name, peek_armctrl_let_through(bank));
+	}
+	return TRUE;
+}
+
+/**
+ * step_reset_warning() - Have keyboard.device call its reset handler, as on Ctrl-Amiga-Amiga.
+ * @context: the program's state.
+ * @prefix: the step's prefix.
+ * @operands: none.
+ *
+ * Return: FALSE for operands.
+ */
+static BOOL step_reset_warning(void *context, const char *prefix, const char *operands)
+{
+	(void)context;
+	if (operands != NULL)
+		return FALSE;
+	logic_print_flag(prefix, ".handler", loader_reset_handler());
+	return TRUE;
+}
+
+/**
+ * step_cold_reboot() - Call ColdReboot(), which here returns.
+ * @context: the program's state.
+ * @prefix: the step's prefix.
+ * @operands: none.
+ *
+ * Return: FALSE for operands.
+ */
+static BOOL step_cold_reboot(void *context, const char *prefix, const char *operands)
+{
+	(void)context;
+	if (operands != NULL)
+		return FALSE;
+	logic_print_flag(prefix, ".replaced", loader_cold_reboot());
+	return TRUE;
+}
+
+/**
  * step_rp1() - Print an RP1 line's register, and whether its glue acknowledged since the last look.
  * @context: the program's state.
  * @prefix: the step's prefix.
@@ -1047,6 +1275,8 @@ static BOOL step_map(void *context, const char *prefix, const char *operands)
 		return FALSE;
 	print_hex(prefix, ".distributor", model_gic_address(0));
 	print_hex(prefix, ".cpu_interface", model_gic_address(1));
+	print_hex(prefix, ".block", model_armctrl_address(MODEL_ARMCTRL_BLOCK));
+	print_hex(prefix, ".local", model_armctrl_address(MODEL_ARMCTRL_LOCAL));
 	logic_print_number(prefix, ".rp1s", model_rp1_count());
 	for (ULONG rp1 = 0; rp1 < model_rp1_count(); rp1++)
 	{
@@ -1581,6 +1811,8 @@ static const struct LogicStep steps[] = {
 	{"time", step_time},
 	{"preset", step_preset},
 	{"routed", step_routed},
+	{"block-preset", step_block_preset},
+	{"no-keyboard", step_no_keyboard},
 	{"library", step_library},
 	{"open", step_open},
 	{"alias", step_alias},
@@ -1600,6 +1832,12 @@ static const struct LogicStep steps[] = {
 	{"none", step_none},
 	{"storm", step_storm},
 	{"line", step_line},
+	{"block-ring", step_block_ring},
+	{"block-storm", step_block_storm},
+	{"block-line", step_block_line},
+	{"block-enables", step_block_enables},
+	{"reset-warning", step_reset_warning},
+	{"cold-reboot", step_cold_reboot},
 	{"rp1", step_rp1},
 	{"mip", step_mip},
 	{"map", step_map},

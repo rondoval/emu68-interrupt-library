@@ -27,6 +27,7 @@ endif()
 #   gic-400.intc        the driver of the ARM GIC-400, with gic400.library's 21 calls
 #   rp1.intc            the interrupt lines of a Pi 5's RP1
 #   bcm2712-mip.intc    the message interrupts of a Pi 5's PCIe slot
+#   bcm2836-armctrl-ic.intc  the ARM control block of a Pi 3, which has no GIC
 #   gic400.library      the old name, every call forwarded to gic-400.intc
 
 string(TIMESTAMP CURRENT_DATE "(%d.%m.%Y)")
@@ -74,6 +75,11 @@ interrupt_module(rp1_intc rp1.intc ${PROJECT_VERSION_MAJOR} ${PROJECT_VERSION_MI
 
 interrupt_module(mip_intc bcm2712-mip.intc ${PROJECT_VERSION_MAJOR} ${PROJECT_VERSION_MINOR}
     SOURCES mip/mip_main.c mip/mip_controller.c)
+
+interrupt_module(armctrl_intc bcm2836-armctrl-ic.intc ${PROJECT_VERSION_MAJOR} ${PROJECT_VERSION_MINOR}
+    SOURCES armctrl/armctrl_main.c armctrl/armctrl_controller.c
+    ASM armctrl/armctrl_dispatch.c
+    SERVERS armctrl_dispatch)
 
 # The forwarder keeps gic400.library's name and continues its versions: 1.x drove the GIC itself.
 interrupt_module(gic400_forwarder gic400.library 2 0

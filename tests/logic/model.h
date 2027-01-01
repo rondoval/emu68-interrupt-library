@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: MPL-2.0 */
 /*
  * model.h - what LogicInterrupt puts under the modules: the registers of a GIC, of the
- * RP1s and of the MIP blocks as RAM (model.c), what the harness's fake exec lacks to load a module (loader.c), and
- * a client of the old gic400.library (legacy.c).
+ * RP1s, of the MIP blocks and of a Pi 3's ARM control block as RAM (model.c), what the harness's fake exec lacks
+ * to load a module (loader.c), and a client of the old gic400.library (legacy.c).
  */
 #ifndef INTERRUPT_LOGIC_MODEL_H
 #define INTERRUPT_LOGIC_MODEL_H
@@ -19,6 +19,15 @@ struct Library;
 #define MODEL_NO_LINE 1023u	   /* what the GIC's acknowledge register reads without a line */
 #define MODEL_GIC_LINES 320u   /* what the GIC says it has: a Pi 5's count */
 #define MODEL_QUEUE 4u		   /* lines that can ring in one pass */
+#define MODEL_ARMCTRL_LINES 96u /* the lines of a Pi 3's ARM control block, three banks of 32 */
+
+/* The two blocks of a Pi 3 that bcm2836-armctrl-ic.intc asks the tree for. */
+enum ModelArmctrlBlock
+{
+	MODEL_ARMCTRL_BLOCK, /* the ARM control block */
+	MODEL_ARMCTRL_LOCAL, /* the local controller of the cores */
+	MODEL_ARMCTRL_BLOCKS,
+};
 
 /* What a write to an RP1's registers was, as the calls of logic.h record it. */
 enum ModelCall
@@ -34,6 +43,7 @@ extern UBYTE model_gicd[MODEL_PAGE_BYTES];
 extern UBYTE model_gicc[MODEL_PAGE_BYTES];
 extern UBYTE model_rp1[MODEL_RP1S][MODEL_PAGE_BYTES];
 extern UBYTE model_mip[MODEL_MIPS][MODEL_PAGE_BYTES];
+extern UBYTE model_armctrl[MODEL_ARMCTRL_BLOCKS][MODEL_PAGE_BYTES];
 
 APTR model_map_gic(ULONG index, APTR address);
 APTR model_map_rp1(APTR address);
@@ -51,6 +61,15 @@ ULONG model_read(const UBYTE *page, ULONG offset);
 void model_poke(UBYTE *page, ULONG offset, ULONG value);
 void model_ring(const ULONG *lines, ULONG count);
 void model_served(void);
+APTR model_map_armctrl(ULONG block, APTR address);
+ULONG model_armctrl_address(ULONG block);
+ULONG model_armctrl_register(ULONG block, ULONG offset);
+void model_armctrl_preset(ULONG block, ULONG offset, ULONG value);
+void model_armctrl_first_number(ULONG first);
+void model_armctrl_ring(const ULONG *lines, ULONG count);
+void model_armctrl_served(ULONG number, BOOL claimed);
+BOOL model_armctrl_enabled(ULONG line);
+BOOL model_armctrl_pending(ULONG line);
 
 /* loader.c: modules, and exec's calls for them */
 void loader_install(void);
@@ -64,12 +83,18 @@ struct Interrupt *loader_exter(void);
 ULONG loader_held(void);
 ULONG loader_disables(void); /* the calls of Disable() since the last call of this */
 ULONG loader_call(struct Interrupt *server, ULONG number, struct ExecBase *sysBase);
+void loader_no_keyboard(void);
+BOOL loader_reset_handler(void);
+BOOL loader_cold_reboot(void);
 
-/* peekgic.c, peekrp1.c: what the modules keep */
+/* peekgic.c, peekrp1.c, peekarmctrl.c: what the modules keep */
 struct InterruptController;
 struct Interrupt *peek_gic_target(ULONG line);
 ULONG peek_gic_guard(ULONG line);
 BOOL peek_rp1_glue(const struct InterruptController *controller, const struct Interrupt *interrupt);
+struct Interrupt *peek_armctrl_target(ULONG line);
+ULONG peek_armctrl_guard(ULONG line);
+ULONG peek_armctrl_let_through(ULONG bank);
 
 /* legacy.c: a driver that knows gic400.library alone */
 BOOL legacy_stubs_forward(const struct Library *forwarder, char *detail);

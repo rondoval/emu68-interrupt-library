@@ -29,7 +29,7 @@ components/emu68-interrupt-library/tests/run.sh host
 |---|---|
 | `sfd/`, `include/` | the public API; the other headers and the FD file are generated |
 | `library/` | `interrupt.library`, the core |
-| `gic/`, `rp1/`, `mip/` | the controllers' modules: the ARM GIC-400, and the RP1 and MIP of a Pi 5. The controller file of each says what it reads from the device tree |
+| `gic/`, `rp1/`, `mip/`, `armctrl/` | the controllers' modules: the ARM GIC-400, the RP1 and MIP of a Pi 5, and the ARM control block of a Pi 3. The controller file of each says what it reads from the device tree |
 | `forwarder/` | `gic400.library` |
 
 ## Rules
@@ -72,6 +72,9 @@ components/emu68-interrupt-library/tests/run.sh host
   ahead of any access to the hardware.
 - **The RP1 is shared with Emu68 too.** Write a line's register only through its set and clear copies;
   never the root port, the MSI-X table, MIP or another line.
+- **A Pi 3's ARM control block is shared with whoever enabled a line there:** a driver with its own
+  server on level 6, or `arm-intc.library`. `bcm2836-armctrl-ic.intc` serves and disables only the
+  lines it enabled itself, and never writes the FIQ register or the local controller of the cores.
 - **The device tree only through public calls:** `devicetree.resource` for nodes, addresses and
   interrupts, emu68-common's `devtree.h` also for single properties. No legacy mode for older trees:
   the modules are part of the Emu68 whose tree they read.
