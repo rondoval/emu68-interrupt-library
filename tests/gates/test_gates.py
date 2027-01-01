@@ -15,7 +15,7 @@ pytestmark = pytest.mark.gates
 
 COMPONENT = Path(__file__).resolve().parents[2]
 CHECK = COMPONENT.parent / "emu68-common" / "scripts" / "address-literal-check.py"
-SOURCES = sorted(path for folder in ("library", "gic", "rp1", "mip", "forwarder", "tests/logic")
+SOURCES = sorted(path for folder in ("library", "gic", "rp1", "mip", "armctrl", "forwarder", "tests/logic")
                  for path in (COMPONENT / folder).glob("*.c"))
 GATES = Gates(root=COMPONENT, sources=SOURCES, allow_list=COMPONENT / "tests" / "complexity-allow.txt")
 

@@ -1,6 +1,6 @@
 # interrupt.library test suite
 
-Host tests: the five modules, built as they are for the Amiga, linked into one m68k program and
+Host tests: the six modules, built as they are for the Amiga, linked into one m68k program and
 run under vamos. They start through their resident tags, read real device trees, and write
 registers that are RAM. No Amiga is needed.
 
@@ -18,7 +18,8 @@ give `--build-dir=` and `--install-dir=`.
 | Part | What it covers |
 |---|---|
 | `logic/test_resolve.py` | `ResolveInterrupt()` for every device of emu68-common's `devices.py` on `cm4-guest`, `pi5-guest` and `pi3`, and the refusal on `cm4` and `pi5`, the trees of an older Emu68; specifiers that are refused; where the modules look for their registers; two RP1s; modules loaded only when asked for |
-| `logic/test_pi3.py` | a Pi 3, which has no GIC and no RP1, on `pi3` and `pi3-guest`: `gic-400.intc` and `gic400.library` do not open, take no register address, hook into no interrupt and give their memory back; `interrupt.library` and `rp1.intc` open and change nothing |
+| `logic/test_pi3.py` | a Pi 3, which has no GIC and no RP1, on `pi3` and `pi3-guest`: the modules of the other boards: `gic-400.intc` and `gic400.library` do not open, take no register address, hook into no interrupt and give their memory back; `interrupt.library` and `rp1.intc` open and change nothing |
+| `logic/test_armctrl.py` | a Pi 3's ARM control block on `pi3-guest`: where the module finds it; `<bank line>` specifiers; every device of the tree; a line with one server and with two; the dispatcher's passes over the lines that ring, in the three banks; lines that somebody else enabled, which are neither served nor disabled; the attributes; the storm guard; the reset guard on `ColdReboot()` and on the keyboard's warning, and a board without `keyboard.device`; a block whose interrupt goes to another core; an older tree; a board with a GIC |
 | `logic/test_gic.py` | a GIC line with one server and with several; the dispatcher's pass over lines that ring; the attributes; the storm guard; what keeps the module from starting, a second copy of itself included |
 | `logic/test_rp1.py` | every write to an RP1 line's register, in order, for edge and level lines, on a line as Emu68 leaves it and on an untouched one; who is called at the GIC; the acknowledge; a second RP1; lines whose messages nobody takes; an RP1 that could not be registered, at the module's next open |
 | `logic/test_mip.py` | the Pi 5's MIP on `pi5-guest`: the registers it writes at its start; a message's address and value; 8 messages, all or none; blocks, placed by their values; who is called at the GIC, and on which line; enable, disable and shutdown; a line that was not set aside; the RP1's MIP, which gets no controller; a MIP that could not be registered, at the module's next open; the registers set up before the controller is registered; a bus without `#size-cells` |
@@ -45,12 +46,20 @@ Under it:
   The assembly routines read and write the pages directly.
 - **`legacy.c`** calls through emu68-gic400-library's own headers, as an old driver does.
 - **A line rings** when the test fills the GIC's acknowledge register and calls the server the
-  GIC's module gave to `AddIntServer(INTB_EXTER)`, as Exec would.
+  GIC's module gave to `AddIntServer(INTB_EXTER)`, as Exec would. On a Pi 3 the test sets the
+  line's bit in the block's pending register, where it stays until a test server claims it.
+- **A reset** is the test calling what the reset guard gave to `keyboard.device` and to
+  `SetFunction()`: the loader has just enough of both.
 
 ## What these tests cannot show
 
 - That the registers behave as the model says: an RP1 that sends again after the acknowledge,
   a GIC that samples a level line after the end of interrupt. That takes a Pi 5 and a CM4.
+- That a Pi 3's ARM control block shows its lines as the model does: the summary bits and the
+  shortcuts of bank 0's pending register, and an enable register that reads the lines let
+  through. A Pi 3B showed one thing, which the model now has: a line that is held back is not
+  in the pending registers, whatever its device does. That was seen for the ARM timer's line
+  of bank 0 and is assumed for the two other banks.
 - That a message of the Pi 5's MIP arrives: that the PCIe bridge passes the device's write on,
   and that the MIP rings the GIC line the tree's `msi-ranges` and `brcm,msi-offset` give. The
   model's MIP is plain RAM.

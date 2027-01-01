@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
-"""The modules on a Pi 3, which has neither a GIC nor an RP1. Emu68 has one kernel for the Pi 3 and the Pi 4 and
-embeds all four modules in it, so they start there too: the GIC's must stay out of the way, the others do no harm.
-A driver tells the boards apart by whether gic400.library opens."""
+"""The modules of the Pi 4 and the Pi 5 on a Pi 3, which has neither a GIC nor an RP1. Emu68 has one kernel for the
+Pi 3 and the Pi 4 and embeds them in it, so they start there too: the GIC's must stay out of the way, the others do
+no harm. A driver tells the boards apart by whether gic400.library opens. The Pi 3's own controller has its module,
+bcm2836-armctrl-ic.intc (test_armctrl.py), which needs a tree with 68k addresses."""
 from __future__ import annotations
 
 import pytest
@@ -53,8 +54,9 @@ def test_the_library_and_the_rp1s_module_open_and_change_nothing(run, tree):
     assert steps[3]["level6"] == "no"
 
 
-def test_a_devices_interrupt_has_no_controller_with_every_module_started(run, tree):
-    """A driver then polls, or goes to arm-intc.library."""
-    units = [unit for unit in DEVICES[tree] if unit.lines]
-    steps = run(tree, RP1_MODULE, GIC_MODULE, OLD_NAME, *(step for unit in units for step in (unit.find, "resolve=0")))
+def test_a_devices_interrupt_has_no_controller_on_a_tree_without_68k_addresses(run):
+    """With every module started: the Pi 3's own finds no register on a tree of an older Emu68. A driver then polls,
+    or goes to arm-intc.library."""
+    units = [unit for unit in DEVICES["pi3"] if unit.lines]
+    steps = run("pi3", RP1_MODULE, GIC_MODULE, OLD_NAME, *(step for unit in units for step in (unit.find, "resolve=0")))
     assert units and [result(step) for step in steps[4::2]] == [NO_CONTROLLER] * len(units)

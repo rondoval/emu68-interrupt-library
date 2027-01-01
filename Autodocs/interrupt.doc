@@ -108,6 +108,16 @@ interrupt.library/SetInterruptAttrsA
 	                it is loaded from LIBS:. The Pi 5's other MIP,
 	                the RP1's, is Emu68's and has no controller
 	                here.
+	bcm2836-armctrl-ic.intc
+	                the ARM control block of a Pi 3, a CM3 and a
+	                Zero 2, which have no GIC. Its lines are high
+	                levels: INTF_EDGE and INTF_ACTIVE_LOW return
+	                INTERR_UNSUPPORTED. INTA_Active, INTA_Priority
+	                and INTA_CPUs are not attributes of them, and
+	                INTA_Pending of a line that is held back is 0.
+	                It serves and disables only the lines it
+	                enabled itself, so a driver with its own server
+	                on level 6 may stand beside it.
 
    ERROR CODES
 	INTERR_OK (0)                success
